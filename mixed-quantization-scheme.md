@@ -83,21 +83,25 @@
 对第 `l` 个线性矩阵，定义三个层次的敏感度：
 
 **(a) 层输出相对误差（局部）**
-\[
+
+$$
 r_l = \frac{\mathbb{E}_{x\sim D}\|(W_{0,l}-\hat W_l)x\|_2^2}{\mathbb{E}_{x\sim D}\|W_{0,l}x\|_2^2}
 = \frac{\mathrm{tr}(E_l H_l E_l^\top)}{\mathrm{tr}(W_{0,l}H_lW_{0,l}^\top)},\quad H_l=\mathbb{E}[xx^\top]
-\]
+$$
 
 **(b) 下游放大系数（全局）**：用校准集上任务损失/ KL 对层输出的梯度估计：
-\[
+
+$$
 g_l = \mathbb{E}_{x}\left\|\frac{\partial \mathcal{L}}{\partial y_l}\right\|_2^2
-\]
+$$
+
 （一次 backward 即可得到所有层的 `g_l`；也可用 Fisher 对角近似。）
 
 **(c) 块级消融（最准、最贵）**：只把第 `l` 个矩阵换成量化版、其余保持 FP/BF16，测 MMLU 子集或 KL 的变化：
-\[
+
+$$
 s_l^{\text{abl}} = \Delta \mathrm{Acc}_l \quad \text{或}\quad \Delta \mathrm{KL}_l
-\]
+$$
 
 **推荐打分**：`S_l = r_l × g_l`（便宜、覆盖全模型），再用 `top-K` 块级消融校验并校准 `S_l`。我们已有 KL 评测链路（MMLU 4 选项 KL 与 Δacc 的 R²=0.994），可作为快速消融指标。
 
@@ -105,16 +109,16 @@ s_l^{\text{abl}} = \Delta \mathrm{Acc}_l \quad \text{或}\quad \Delta \mathrm{KL
 
 给定总补偿存储预算 `B` 字节，选择矩阵集合 `S` 和每矩阵补偿比例 `n_l`：
 
-\[
+$$
 \max_{\{S,n_l\}} \sum_{l\in S} G_l(n_l)
 \quad \text{s.t.}\quad \sum_{l\in S} \mathrm{bytes}_l(n_l) \le B,\; 0\le n_l\le n_{\max}
-\]
+$$
 
 其中 `G_l(n)` 是该矩阵补偿 `n` 比例后的**模型级收益估计**。由于 `G_l` 未知，用"捕获误差能量 × 下游敏感度"作代理：
 
-\[
+$$
 \hat G_l(n) \approx \alpha \cdot g_l \cdot \big[\mathrm{tr}(E_lH_lE_l^\top)-\mathrm{tr}(E_l^{P(n)}H_lE_l^{P(n)\top})\big]
-\]
+$$
 
 **伪代码**：
 
@@ -158,22 +162,28 @@ while budget > 0:
 ### 4.1 选择准则
 
 **元素级（简单）**：
-\[
+
+$$
 \mathcal{P}=\mathrm{TopK}_{(i,j)}\ |E_{ij}| \quad\text{或}\quad \mathrm{TopK}\ E_{ij}^2 H_{jj}
-\]
+$$
+
 （`H_jj` 是第 j 个输入通道激活二阶矩；Hessian 加权更贴近输出误差。）
 
 **通道级（推荐，结构化）**：选整个输入通道（列）：
-\[
+
+$$
 s_c=\sum_i E_{ic}^2 H_{cc}\;(+\text{交叉项}),\quad
 \mathcal{P}=\{c: s_c \in \mathrm{TopK}\}
-\]
+$$
+
 （若选整个输出通道（行）同理。）
 
 **精确目标（小集合时）**：对已选列集合 `C`，误差能量为
-\[
+
+$$
 \mathcal{E}(C)=\mathrm{tr}\big(E_{:,C}H_{C,C}E_{:,C}^\top\big)
-\]
+$$
+
 可用贪心逐列加入（每次计算边际下降），`|C|` 很小（几十列）时精确计算成本可接受。
 
 **我们实测的结论**：
@@ -184,9 +194,11 @@ s_c=\sum_i E_{ic}^2 H_{cc}\;(+\text{交叉项}),\quad
 
 - **全局 n**：从 0.25% 起（已证无损），按精度余量需要上调；n 超过 1–2% 后边际收益递减（4-bit 残差近白噪声，低秩 pilot 也显示 rank-256 仅降 4–7% 层误差）。
 - **自适应 n_l**：对每个矩阵，按"捕获误差能量"曲线选最小 n 使
-  \[
+
+  $$
   \frac{\mathrm{tr}(E H E^\top)-\mathrm{tr}(E^{P(n)}H E^{P(n)\top})}{\mathrm{tr}(EHE^\top)} \ge 1-\varepsilon
-  \]
+  $$
+
   （如 ε=0.05），或按 `Δgain/Δbyte` 阈值。
 - **建议**：先做全模型 0.25% channel；再对 top-20 敏感矩阵提到 0.5–1%，其余降到 0.1–0.25%，用 §3.2 贪心分配。
 
@@ -221,9 +233,9 @@ s_c=\sum_i E_{ic}^2 H_{cc}\;(+\text{交叉项}),\quad
 
 ### 5.2 有效 bpp 公式
 
-\[
+$$
 \mathrm{bpp}_{\text{eff}}=(1-\rho)\cdot \mathrm{bpp}_{\text{base}}+\rho\cdot b_{\text{corr}}
-\]
+$$
 
 其中 `ρ` 是按元素计的补偿比例，`b_corr` 是每个补偿元素的**等效位数**（含索引摊薄）：
 - 通道稀疏 + FP16：`b_corr≈16.01`；
@@ -259,19 +271,21 @@ layer_l/
 ### 6.1 关键洞察：结构化补偿可退化为"窄 GEMM"
 
 若补偿是**整输入通道（列）**，则
-\[
+
+$$
 \Delta y = (P\odot E)x = C\,x_{\text{cols}},\qquad
 C=[E_{:,c_1},\dots,E_{:,c_k}]\in\mathbb{R}^{d_{out}\times k},\;
 x_{\text{cols}}\in\mathbb{R}^{k\times T}
-\]
+$$
+
 即**补偿项是一个 `d_out × k` 的小矩阵乘**，`k/d_in = 0.25%`，**无需任何稀疏 gather/scatter**。
 
 因此算子可以写成：
 
-\[
+$$
 y = \underbrace{\mathrm{GEMM}_{\text{int4}}(\hat W, x)}_{\text{基数路径}}
-+ \underbrace{C\,x_{\text{cols}}\cdot \mathbb{1}[\text{use\_corr}]}_{\text{补偿路径（可选）}}
-\]
++ \underbrace{C\,x_{\text{cols}}\cdot \mathbf{1}[\text{use\_corr}]}_{\text{补偿路径（可选）}}
+$$
 
 **伪代码**：
 
@@ -320,9 +334,9 @@ def fused_linear_forward(x, packed_q, scales, zeros, corr_cols, corr_vals, use_c
 
 设第 `t` 个 token 走补偿路径的收益为 `b_t∈{0,1}`（补偿后答案变对 / KL 改善超阈值），成本为 `c_hp`；fast 路径成本 `c_fast`。预测器输出 `p_t=P(b_t=1|features)`，决策 `d_t=1[p_t>τ]`。期望效用：
 
-\[
+$$
 U(\tau)=\sum_t \big[\,d_t\cdot \mathbb{E}[b_t\mid p_t]-\lambda\,(c_{\text{fast}}+d_t\,c_{\text{hp}})\,\big]
-\]
+$$
 
 `λ` 是延迟/算力价格。离线用验证集选 `τ` 最大化 `U`（或固定延迟预算下最大化准确率）。
 

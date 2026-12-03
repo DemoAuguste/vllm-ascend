@@ -87,16 +87,17 @@ SLQ 的目标不是"每个权重误差最小"，而是**让量化模型输出分
 
 对每个权重矩阵，按 group（本设计 `group_size=128`）沿输入维分组，每组独立计算 scale/zero：
 
-\[
+$$
 s_g=\frac{\max(W_g)-\min(W_g)}{2^b-1},\qquad
 z_g=\min(W_g),\qquad
 q_g=\mathrm{round}\!\left(\frac{W_g-z_g}{s_g}\right)\in[0,2^b-1]
-\]
+$$
 
 反量化：
-\[
+
+$$
 \hat W_g=q_g\cdot s_g+z_g
-\]
+$$
 
 实际实现中 `scale/zero` 以 BF16/FP16 保存（`scale.to(bfloat16).float()`），保证保存精度与误差反馈一致。
 
@@ -111,15 +112,19 @@ q_g=\mathrm{round}\!\left(\frac{W_g-z_g}{s_g}\right)\in[0,2^b-1]
    - 全零权重列：把对应行列清零并置对角 1（避免数值爆炸）；
 3. **Cholesky 逆**：`U = chol(H^{-1})`（上三角，`H^{-1}=UᵀU`）；代码：`H_inv=cholesky_inverse(cholesky(H)); U=cholesky(H_inv, upper=True)`；
 4. **逐列量化 + 误差反馈**（按 group 懒更新）：
-   \[
+
+   $$
    q_i=\mathrm{quant}(W_{:,i}),\quad
    e_i=\frac{W_{:,i}-D(q_i)}{U_{ii}},\quad
    W_{:,i:}\;-\!=\;e_i\,U_{i,:}
-   \]
+   $$
+
    其中 `U_{i,:}` 从第 i 列开始；组间用块级更新：
-   \[
+
+   $$
    W_{:,c_2:}\;-\!=\;\sum_{i\in g}e_i\,U_{i,c_2:}
-   \]
+   $$
+
 5. **保存**：每个 bits 的 `qweight/scales/zeros` 由同一份 `H` 一次性产生（**一个 Hessian 出多档位宽**），层库按 `{2,4,6,8}` 各存一份反量化权重。
 
 ### 4.3 为什么"一个 Hessian 出多档"是关键
@@ -161,12 +166,12 @@ for block in range(64):
 
 给每层 `l` 分配位宽 `b_l∈{2,4,6,8}`，使总 bpp 最小，同时满足"统计无损"约束：
 
-\[
+$$
 \min_{\{b_l\}} \sum_l \frac{\mathrm{params}_l\cdot b_l + \mathrm{ovh}_l}{\sum_l \mathrm{params}_l}
 \quad \text{s.t.}\quad
 \mathrm{KL}\big(p_{\text{BF16}}\,\|\,p_{\text{mix}}\big)\le \epsilon,\;
 \mathrm{recovery}\ge 99.5\%
-\]
+$$
 
 SLQ 实际用逐层误差传播 + 校准集估计 `predicted_kl / final_kl / final_ear / recovery`（这些字段会写进 config 头部），并用贪心/约束搜索选位宽：
 
@@ -196,9 +201,9 @@ model.language_model.layers.0.mlp.gate_proj: 4
 
 ### 6.3 bpp 计算
 
-\[
+$$
 \mathrm{bpp}=\frac{\sum_l \mathrm{params}_l\cdot b_l}{\sum_l \mathrm{params}_l}+\mathrm{ovh}
-\]
+$$
 
 本设计 `group=128` 的 `scale/zero` 开销 `ovh≈0.156 bpp`（与层库/配置元数据一致）；因此：
 
@@ -302,16 +307,16 @@ python run_mmlu_eval.py --base-url ... --prompt-style chat --candidate-mode lett
 
 在 SLQ 量化之后：
 
-\[
+$$
 W_0=\hat W+E,\qquad E=W_0-\hat W
-\]
+$$
 
 选择掩码 `P`（结构化），保存补偿 `P⊙E`，运行时：
 
-\[
+$$
 \tilde W=\hat W+P\odot E,\qquad
 y=\tilde W x=\underbrace{\hat W x}_{\text{base GEMM}}+\underbrace{(P\odot E)x}_{\text{补偿}}
-\]
+$$
 
 **我们已实测**：uniform-4 + 0.25% **通道**补偿 → 有效 4.186 bpp 双数据集无损；而 0.5% 元素补偿不够。这说明"选对结构 + 选对元素"比"多补"更重要。
 
@@ -321,11 +326,11 @@ y=\tilde W x=\underbrace{\hat W x}_{\text{base GEMM}}+\underbrace{(P\odot E)x}_{
 
 对第 `l` 个线性矩阵：
 
-\[
+$$
 r_l=\frac{\mathrm{tr}(E_lH_lE_l^\top)}{\mathrm{tr}(W_{0,l}H_lW_{0,l}^\top)},\qquad
 g_l=\mathbb{E}\left\|\frac{\partial\mathcal L}{\partial y_l}\right\|^2,\qquad
 S_l=r_l\cdot g_l
-\]
+$$
 
 - `H_l` 直接用 SLQ 已算好的 Hessian（零额外成本）；
 - `g_l` 用校准集一次 backward（或 Fisher 对角）估计；
@@ -333,16 +338,16 @@ S_l=r_l\cdot g_l
 
 ### 10.2 预算约束分配
 
-\[
+$$
 \max_{\{S,\,n_l\}}\sum_{l\in S}G_l(n_l)\quad
 \text{s.t.}\quad\sum_{l\in S}\mathrm{bytes}_l(n_l)\le B
-\]
+$$
 
 `G_l(n)` 用"捕获误差能量 × `g_l`"近似：
 
-\[
+$$
 \hat G_l(n)\approx\alpha\,g_l\left[\mathrm{tr}(E_lH_lE_l^\top)-\mathrm{tr}(E_l^{P(n)}H_lE_l^{P(n)\top})\right]
-\]
+$$
 
 **伪代码**：
 
@@ -377,9 +382,9 @@ while budget > 0:
 
 ### 11.1 元素级
 
-\[
+$$
 \mathcal P=\mathrm{TopK}_{(i,j)}\;E_{ij}^2H_{jj}
-\]
+$$
 
 （Hessian 加权；无 `H` 时退化为 `|E_ij|`。）
 
@@ -387,16 +392,16 @@ while budget > 0:
 
 选整个输入通道（列）：
 
-\[
+$$
 s_c=\sum_i E_{ic}^2H_{cc}\;(+\text{交叉项}),\qquad
 \mathcal P=\{c: s_c\in\mathrm{TopK}\}
-\]
+$$
 
 精确目标（对已选列集合 `C`）：
 
-\[
+$$
 \mathcal E(C)=\mathrm{tr}\!\left(E_{:,C}H_{C,C}E_{:,C}^\top\right)
-\]
+$$
 
 小集合时可用贪心逐列加入，精确计算边际下降。
 
@@ -453,9 +458,9 @@ s_c=\sum_i E_{ic}^2H_{cc}\;(+\text{交叉项}),\qquad
 
 ## 14. 有效 bpp
 
-\[
+$$
 \mathrm{bpp}_{\mathrm{eff}}=(1-\rho)\,\mathrm{bpp}_{\mathrm{base}}+\rho\,b_{\mathrm{corr}}
-\]
+$$
 
 - 通道稀疏 + FP16：`b_corr≈16.01`；
 - 通道稀疏 + FP8：`b_corr≈8.01`；
@@ -491,11 +496,11 @@ layer_l/
 
 通道结构化补偿下：
 
-\[
+$$
 y=\underbrace{\mathrm{GEMM}_{\text{int4}}(\hat W,x)}_{\text{base}}
 +\underbrace{C\,x_{\text{cols}}\cdot\mathbf 1[\text{use\_corr}]}_{\text{补偿}},
 \quad C=[E_{:,c_1},\dots,E_{:,c_k}]\in\mathbb R^{d_{out}\times k}
-\]
+$$
 
 `k/d_in = n%`（0.25%），补偿 FLOPs <0.3%。
 
@@ -549,10 +554,10 @@ def fused_linear_forward(x, packed_q, scales, zeros, corr_cols, corr_vals, use_c
 
 设第 `t` 个 token 走补偿的收益 `b_t∈{0,1}`、成本 `c_hp`，fast 成本 `c_fast`：
 
-\[
+$$
 U(\tau)=\sum_t\left[d_t\,\mathbb E[b_t\mid p_t]-\lambda(c_{\text{fast}}+d_t c_{\text{hp}})\right],
 \quad d_t=\mathbf 1[p_t>\tau]
-\]
+$$
 
 ## 21. 预测器设计
 
